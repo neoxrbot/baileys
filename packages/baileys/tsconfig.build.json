@@ -3,7 +3,9 @@
   "compilerOptions": {
     "noEmit": false,
     "allowImportingTsExtensions": false,
-    "outDir": "lib",
+    // "outDir": "lib",
+    // "outDir": "../../../selfbot/node_modules/baileys/lib",
+    "outDir": "../../../build/lib",
     "declaration": true,
     "declarationMap": false,
     "sourceMap": false
