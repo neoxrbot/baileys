@@ -167,7 +167,7 @@ describe('validateMessageHistoryBundle', () => {
 		fileSha256: Buffer.alloc(32),
 		fileEncSha256: Buffer.alloc(32),
 		mediaKey: Buffer.alloc(32),
-		messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestamp: 1, messageCount: 1 }
+		messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestampInWindow: 1, messageCount: 1 }
 	}
 
 	it('accepts a well formed bundle', () => {
@@ -177,8 +177,8 @@ describe('validateMessageHistoryBundle', () => {
 	it.each([
 		['mimetype', { mimetype: 'text/plain' }],
 		['mediaKey', { mediaKey: Buffer.alloc(16) }],
-		['historyReceivers', { messageHistoryMetadata: { oldestMessageTimestamp: 1, messageCount: 1 } }],
-		['messageCount', { messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestamp: 1 } }]
+		['historyReceivers', { messageHistoryMetadata: { oldestMessageTimestampInWindow: 1, messageCount: 1 } }],
+		['messageCount', { messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestampInWindow: 1 } }]
 	])('rejects a bad %s', (_, patch) => {
 		expect(() => validateMessageHistoryBundle({ ...valid, ...patch })).toThrow(/invalid message history/)
 	})
@@ -186,6 +186,14 @@ describe('validateMessageHistoryBundle', () => {
 	it('finds me in historyReceivers by user, ignoring the device', () => {
 		expect(isGroupHistoryReceiver(valid.messageHistoryMetadata, ['1:3@s.whatsapp.net', '2:5@lid'])).toBe(true)
 		expect(isGroupHistoryReceiver(valid.messageHistoryMetadata, ['1:3@s.whatsapp.net'])).toBe(false)
+
+		// the same digits as a phone number and as a LID are two different people
+		const receivers = (...historyReceivers: string[]) => ({ historyReceivers })
+		expect(isGroupHistoryReceiver(receivers('2@lid'), ['2@s.whatsapp.net'])).toBe(false)
+		expect(isGroupHistoryReceiver(receivers('2@s.whatsapp.net'), ['2@lid', '2@g.us'])).toBe(false)
+		expect(isGroupHistoryReceiver(receivers('2@c.us'), ['2:4@s.whatsapp.net'])).toBe(true)
+		expect(isGroupHistoryReceiver(receivers('2@s.whatsapp.net'), ['2:99@hosted'])).toBe(true)
+		expect(isGroupHistoryReceiver(receivers('2@lid'), ['2:99@hosted.lid'])).toBe(true)
 	})
 })
 
@@ -376,7 +384,7 @@ describe('downloadGroupHistoryBundle', () => {
 				mediaKey,
 				fileSha256,
 				fileEncSha256,
-				messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestamp: NOW, messageCount: 1 }
+				messageHistoryMetadata: { historyReceivers: ['2@lid'], oldestMessageTimestampInWindow: NOW, messageCount: 1 }
 			})
 			expect(history.messages.map(m => m.message?.conversation)).toEqual(['msg A'])
 			expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('https://mmg.whatsapp.net/v/t62.1-24/1_2_n.enc?ccb=11-4')

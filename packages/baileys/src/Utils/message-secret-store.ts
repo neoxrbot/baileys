@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'async_hooks'
-import { LRUCache } from 'lru-cache'
-import type { proto } from 'protococktail'
+import { proto } from 'protococktail'
 import type { LIDMappingStore } from '../Signal/lid-mapping'
 import type { ChatMutation, MessageSecretRecord, SignalKeyStore, WAMessage, WAMessageKey } from '../Types'
 import {
@@ -15,7 +14,9 @@ import {
 	jidEncode,
 	jidNormalizedUser
 } from '../WABinary'
+import { makeBoundedLRU } from './bounded-lru'
 import { toNumber, unixTimestampSeconds } from './generics'
+import { LiveMap } from './live-map'
 import type { ILogger } from './logger'
 import { getMessageSecret, type MessageAddonParent, toMessageSecretBytes } from './message-addon'
 import { getContentType, normalizeMessageContent } from './messages'
@@ -32,6 +33,22 @@ const RETRY_MAX_MS = 60_000
 
 /** WhatsApp Web deletes status messages, and with them their secrets, 24 hours after they were posted */
 const STATUS_LIFETIME_S = 24 * 60 * 60
+
+const copySecret = (bytes: Uint8Array): Buffer => {
+	// Allocate unpooled so 32-byte long-lived secrets do not pin 8 KB Buffer.poolSize slabs
+	const copy = Buffer.allocUnsafeSlow(bytes.length)
+	copy.set(bytes)
+	return copy
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+	if (a.length !== b.length) return false
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false
+	}
+
+	return true
+}
 
 /** Same normalisation as the addon resolver: no device or agent, hosted domains on their plain server */
 const toPlainJid = (jid: string) => {
@@ -50,7 +67,12 @@ const toPlainJid = (jid: string) => {
 const escapeIdPart = (part: string) =>
 	part.replace(/[%_:/\\<>"|?*\u0000-\u001f]/g, c => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
 
-/** Disappearing-message timer of a message in seconds, from its context info */
+/**
+ * Reads the disappearing messages timer a message was sent with.
+ *
+ * @param message - the content
+ * @returns the seconds, or `undefined` if the message carries no timer. A status carries none, though it ends too
+ */
 export const getEphemeralExpiration = (message: proto.IMessage | null | undefined) => {
 	const content = normalizeMessageContent(message)
 	const type = content ? getContentType(content) : undefined
@@ -76,6 +98,10 @@ const getExpiry = (key: WAMessageKey, timestampS: number | undefined, ephemeralS
  * of the chat or sender produce a different id, so callers try both forms.
  *
  * Returns undefined when the key is incomplete, or when it is ours and `meId` is not known.
+ *
+ * @param key - the message
+ * @param meId - your own JID
+ * @returns the ID, or `undefined`
  */
 export const getMessageSecretKeyId = (key: WAMessageKey, meId: string | undefined): string | undefined => {
 	if (!key.id || !key.remoteJid) return undefined
@@ -105,10 +131,10 @@ export const getMessageSecretKeyId = (key: WAMessageKey, meId: string | undefine
  * secrets until the device is removed.
  */
 export class MessageSecretStore {
-	private readonly recent = new LRUCache<string, MessageSecretRecord>({ max: RECENT_SECRETS_SIZE })
-	private pending = new Map<string, MessageSecretRecord>()
+	private readonly recent = makeBoundedLRU<string, MessageSecretRecord>(RECENT_SECRETS_SIZE)
+	private pending = new LiveMap<string, MessageSecretRecord>()
 	/** records taken from `pending` by the running flush, readable until their write is done */
-	private inFlight = new Map<string, MessageSecretRecord>()
+	private inFlight = new LiveMap<string, MessageSecretRecord>()
 	/** ids whose key store delete failed; retried with the next flush unless a newer record replaced them */
 	private failedDeletes = new Set<string>()
 	/** bumped on every delete, so a key store read that raced one is neither cached nor returned */
@@ -133,7 +159,7 @@ export class MessageSecretStore {
 		private readonly lidMapping?: Pick<LIDMappingStore, 'getLIDForPN' | 'getPNForLID'>
 	) {}
 
-	/** Store the secret of one message, if it carries one. Never throws */
+	/** Store the secret of one message, if it carries one. Never throws. */
 	remember(
 		key: WAMessageKey,
 		message: proto.IMessage | null | undefined,
@@ -148,8 +174,8 @@ export class MessageSecretStore {
 			if (!id) return
 
 			const existing = this.recent.get(id) ?? this.pending.get(id) ?? this.inFlight.get(id)
-			const sameSecret = !!existing && Buffer.from(existing.secret).equals(secret)
-			const record: MessageSecretRecord = { secret: Buffer.from(secret) }
+			const sameSecret = !!existing && sameBytes(existing.secret, secret)
+			const record: MessageSecretRecord = { secret: sameSecret ? existing.secret : copySecret(secret) }
 			// a later pass of the same message may add the send time or expiry the first one lacked
 			const ts = timestampS || (sameSecret ? existing.timestampS : undefined)
 			if (ts) record.timestampS = ts
@@ -168,7 +194,7 @@ export class MessageSecretStore {
 		}
 	}
 
-	/** Store the secrets of received or synced messages. Never throws */
+	/** Store the secrets of received or synced messages. Never throws. */
 	rememberMessages(messages: Iterable<WAMessage>) {
 		for (const msg of messages) {
 			const ts = msg.messageTimestamp ? toNumber(msg.messageTimestamp) : undefined
@@ -176,7 +202,7 @@ export class MessageSecretStore {
 		}
 	}
 
-	/** The stored parent for a message key, from memory or the key store. Never throws */
+	/** The stored parent for a message key, from memory or the key store. Never throws. */
 	async get(key: WAMessageKey): Promise<MessageAddonParent | undefined> {
 		try {
 			const id = getMessageSecretKeyId(key, this.getMeId())
@@ -189,8 +215,10 @@ export class MessageSecretStore {
 				// a record stored meanwhile wins; after a delete during the read, the read may be stale
 				record = this.recent.get(id) ?? this.pending.get(id)
 				if (!record && deletes === this.deletes && stored) {
-					record = stored
-					this.recent.set(id, stored)
+					const secret = toMessageSecretBytes(stored.secret)
+					if (secret?.length !== 32) return undefined
+					record = { ...stored, secret: copySecret(secret) }
+					this.recent.set(id, record)
 				}
 
 				if (!record) return undefined
@@ -230,7 +258,7 @@ export class MessageSecretStore {
 			try {
 				while (this.pending.size) {
 					const entries = [...this.pending]
-					this.pending = new Map()
+					this.pending = new LiveMap()
 					for (const [id, record] of entries) {
 						this.inFlight.set(id, record)
 						attempted.set(id, record)
@@ -271,7 +299,7 @@ export class MessageSecretStore {
 		}
 	}
 
-	/** Stop retrying failed writes, e.g. when the socket ends. Queued writes still go out with a flush */
+	/** Stop retrying failed writes, e.g. when the socket ends. Queued writes still go out with a flush. */
 	close() {
 		this.closed = true
 		clearTimeout(this.retryTimer)
@@ -333,7 +361,12 @@ export class MessageSecretStore {
 	 * Apply an app state mutation that deletes messages on WhatsApp: delete for
 	 * me, clear chat and delete chat. Other mutations are ignored. Never throws
 	 */
-	applySyncAction({ syncAction, index }: ChatMutation) {
+	applySyncAction({ syncAction, index, operation }: ChatMutation) {
+		// Retracting a delete or clear mutation must not drop secrets.
+		if (operation === proto.SyncdMutation.SyncdOperation.REMOVE) {
+			return Promise.resolve()
+		}
+
 		const action = syncAction?.value
 		const [type, jid, msgId, fromMe, participant] = index
 		if (!jid) return Promise.resolve()
@@ -351,6 +384,10 @@ export class MessageSecretStore {
 
 		const range = action?.clearChatAction?.messageRange ?? action?.deleteChatAction?.messageRange
 		if (action?.clearChatAction || type === 'clearChat' || action?.deleteChatAction || type === 'deleteChat') {
+			// the clear keeps starred messages (WAWebClearChatSync index). Which ones is not known here,
+			// so every secret of the chat stays, or votes on a starred poll could no longer be read
+			if (type === 'clearChat' && msgId === '0') return Promise.resolve()
+
 			// same bound as the chat range check in chat-utils
 			const bound = range?.lastMessageTimestamp || range?.lastSystemMessageTimestamp
 			const until = bound ? toNumber(bound) : undefined

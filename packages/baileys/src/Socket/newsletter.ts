@@ -1,28 +1,60 @@
+import { Boom } from '@hapi/boom'
 import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types'
 import type { NewsletterMetadata, NewsletterUpdate } from '../Types'
 import { QueryIds, XWAPaths } from '../Types'
+import { generateMessageIDV2 } from '../Utils/generics'
 import { generateProfilePicture } from '../Utils/messages-media'
-import { getBinaryNodeChild } from '../WABinary'
+import { type BinaryNode, getBinaryNodeChild, S_WHATSAPP_NET } from '../WABinary'
 import { makeGroupsSocket } from './groups'
 import { executeWMexQuery as genericExecuteWMexQuery } from './mex'
 
-const parseNewsletterCreateResponse = (response: NewsletterCreateResponse): NewsletterMetadata => {
-	const { id, thread_metadata: thread, viewer_metadata: viewer } = response
+/** The parts of an XWA2Newsletter reply the parsed top-level fields are read from */
+type RawNewsletter = {
+	id: string
+	thread_metadata?: {
+		creation_time?: string | null
+		description?: { text?: string | null } | null
+		invite?: string | null
+		name?: { text?: string | null } | null
+		picture?: { direct_path?: string | null; id?: string | null } | null
+		subscribers_count?: string | null
+		verification?: 'VERIFIED' | 'UNVERIFIED' | null
+	} | null
+	viewer_metadata?: {
+		mute?: 'ON' | 'OFF' | null
+		settings?: { type: string; value: string }[] | null
+	} | null
+}
+
+/** Reads the top-level metadata fields out of the nested objects WhatsApp replies with (WAWebMexNewsletterParseUtils) */
+const parseNewsletterFields = ({ id, thread_metadata: thread, viewer_metadata: viewer }: RawNewsletter) => {
+	// muting a channel is the MUTE_ADMIN_ACTIVITY setting; older replies have a `mute` field instead
+	const mute = viewer?.mute ?? viewer?.settings?.find(({ type }) => type === 'MUTE_ADMIN_ACTIVITY')?.value
 	return {
-		id: id,
-		owner: undefined,
-		name: thread.name.text,
-		creation_time: parseInt(thread.creation_time, 10),
-		description: thread.description.text,
-		invite: thread.invite,
-		subscribers: parseInt(thread.subscribers_count, 10),
-		verification: thread.verification,
-		picture: {
-			id: thread.picture.id,
-			directPath: thread.picture.direct_path
-		},
-		mute_state: viewer.mute
+		id,
+		name: thread?.name?.text ?? '',
+		creation_time: thread?.creation_time ? parseInt(thread.creation_time, 10) : undefined,
+		description: thread?.description?.text ?? undefined,
+		invite: thread?.invite ?? undefined,
+		subscribers: thread?.subscribers_count ? parseInt(thread.subscribers_count, 10) : undefined,
+		verification: thread?.verification ?? undefined,
+		// a channel without a picture comes back with `picture: null`
+		picture: thread?.picture
+			? {
+					id: thread.picture.id ?? undefined,
+					directPath: thread.picture.direct_path ?? undefined
+				}
+			: undefined,
+		mute_state: mute === 'ON' || mute === 'OFF' ? mute : undefined
+	} satisfies NewsletterMetadata
+}
+
+const parseNewsletterCreateResponse = (response: NewsletterCreateResponse | null): NewsletterMetadata => {
+	if (!response?.id) {
+		throw new Boom('Failed to create newsletter, the response has no id', { statusCode: 400, data: response })
 	}
+
+	return { owner: undefined, ...parseNewsletterFields(response) }
 }
 
 const parseNewsletterMetadata = (result: unknown): NewsletterMetadata | null => {
@@ -30,16 +62,21 @@ const parseNewsletterMetadata = (result: unknown): NewsletterMetadata | null => 
 		return null
 	}
 
+	// the raw reply is kept next to the parsed fields, callers already read it
 	if ('id' in result && typeof result.id === 'string') {
-		return result as NewsletterMetadata
+		return { ...result, ...parseNewsletterFields(result as RawNewsletter) }
 	}
 
 	if ('result' in result && typeof result.result === 'object' && result.result !== null && 'id' in result.result) {
-		return result.result as NewsletterMetadata
+		return { ...result.result, ...parseNewsletterFields(result.result as RawNewsletter) }
 	}
 
 	return null
 }
+
+/** Accepts a whole https://whatsapp.com/channel/<code> link as well as the code */
+const inviteCodeFromLink = (key: string) =>
+	key.trim().replace(/^(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/([^/?#]+).*$/i, '$1')
 
 export const makeNewsletterSocket = (config: SocketConfig) => {
 	const sock = makeGroupsSocket(config)
@@ -60,18 +97,42 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		return executeWMexQuery(variables, QueryIds.UPDATE_METADATA, 'xwa2_newsletter_update')
 	}
 
+	const newsletterMetadata = async (type: 'invite' | 'jid', key: string) => {
+		const variables = {
+			fetch_creation_time: true,
+			fetch_full_image: true,
+			fetch_viewer_metadata: true,
+			input: {
+				key: type === 'invite' ? inviteCodeFromLink(key) : key,
+				type: type.toUpperCase()
+			}
+		}
+		const result = await executeWMexQuery<unknown>(variables, QueryIds.METADATA, XWAPaths.xwa2_newsletter_metadata)
+		return parseNewsletterMetadata(result)
+	}
+
+	/** Muting a channel turns on its MUTE_ADMIN_ACTIVITY setting (WAWebNewsletterUpdateUserSettingJob) */
+	const setNewsletterMuted = (jid: string, muted: boolean) => {
+		return executeWMexQuery(
+			{ input: { newsletter_id: jid, type: 'MUTE_ADMIN_ACTIVITY', value: muted ? 'ON' : 'OFF' } },
+			QueryIds.NEWSLETTER_USER_SETTING,
+			XWAPaths.xwa2_newsletter_update_user_setting
+		)
+	}
+
 	return {
 		...sock,
 		newsletterCreate: async (name: string, description?: string): Promise<NewsletterMetadata> => {
 			const variables = {
 				input: {
 					name,
-					description: description ?? null
+					description: description ?? null,
+					picture: null
 				}
 			}
-			const rawResponse = await executeWMexQuery<NewsletterCreateResponse>(
+			const rawResponse = await executeWMexQuery<NewsletterCreateResponse | null>(
 				variables,
-				QueryIds.CREATE,
+				QueryIds.NEWSLETTER_CREATE,
 				XWAPaths.xwa2_newsletter_create
 			)
 			return parseNewsletterCreateResponse(rawResponse)
@@ -79,27 +140,20 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 
 		newsletterUpdate,
 
-		newsletterSubscribers: async (jid: string) => {
-			return executeWMexQuery<{ subscribers: number }>(
-				{ newsletter_id: jid },
-				QueryIds.SUBSCRIBERS,
-				XWAPaths.xwa2_newsletter_subscribers
-			)
+		newsletterSubscribers: async (jid: string): Promise<{ subscribers: number }> => {
+			const metadata = await newsletterMetadata('jid', jid)
+			const subscribers = metadata?.subscribers
+			if (subscribers === undefined || Number.isNaN(subscribers)) {
+				throw new Boom('Failed to read newsletter subscribers, the response has no count', {
+					statusCode: 400,
+					data: metadata
+				})
+			}
+
+			return { subscribers }
 		},
 
-		newsletterMetadata: async (type: 'invite' | 'jid', key: string) => {
-			const variables = {
-				fetch_creation_time: true,
-				fetch_full_image: true,
-				fetch_viewer_metadata: true,
-				input: {
-					key,
-					type: type.toUpperCase()
-				}
-			}
-			const result = await executeWMexQuery<unknown>(variables, QueryIds.METADATA, XWAPaths.xwa2_newsletter_metadata)
-			return parseNewsletterMetadata(result)
-		},
+		newsletterMetadata,
 
 		newsletterFollow: (jid: string) => {
 			return executeWMexQuery({ newsletter_id: jid }, QueryIds.FOLLOW, XWAPaths.xwa2_newsletter_join_v2)
@@ -110,11 +164,11 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		},
 
 		newsletterMute: (jid: string) => {
-			return executeWMexQuery({ newsletter_id: jid }, QueryIds.MUTE, XWAPaths.xwa2_newsletter_mute_v2)
+			return setNewsletterMuted(jid, true)
 		},
 
 		newsletterUnmute: (jid: string) => {
-			return executeWMexQuery({ newsletter_id: jid }, QueryIds.UNMUTE, XWAPaths.xwa2_newsletter_unmute_v2)
+			return setNewsletterMuted(jid, false)
 		},
 
 		newsletterUpdateName: async (jid: string, name: string) => {
@@ -135,14 +189,16 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		},
 
 		newsletterReactMessage: async (jid: string, serverId: string, reaction?: string) => {
-			await query({
+			// WASmaxMessagePublishNewsletterRPC expects a message stanza ID (WAWebMsgKey.newId), not an IQ tag,
+			// and reports rejections on the <ack error="..."> attribute rather than an <error> child node.
+			const result = await query({
 				tag: 'message',
 				attrs: {
 					to: jid,
 					...(reaction ? {} : { edit: '7' }),
 					type: 'reaction',
 					server_id: serverId,
-					id: generateMessageTag()
+					id: generateMessageIDV2(sock.authState?.creds?.me?.id)
 				},
 				content: [
 					{
@@ -151,36 +207,54 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 					}
 				]
 			})
+			if (result?.attrs?.error) {
+				throw new Boom('Server rejected the newsletter reaction', {
+					statusCode: Number(result.attrs.error) || 502,
+					data: result
+				})
+			}
 		},
 
-		newsletterFetchMessages: async (jid: string, count: number, since: number, after: number) => {
-			const messageUpdateAttrs: { count: string; since?: string; after?: string } = {
-				count: count.toString()
-			}
-			if (typeof since === 'number') {
-				messageUpdateAttrs.since = since.toString()
+		/**
+		 * Fetches posts of a channel, the latest ones unless a cursor is given.
+		 * @param after only posts after this server ID
+		 * @param before only posts before this server ID
+		 * @param since with a cursor, fetches the view and reaction counts that changed since
+		 * this Unix timestamp (in seconds) instead of the posts
+		 */
+		newsletterFetchMessages: async (jid: string, count: number, since?: number, after?: number, before?: number) => {
+			if (after && before) {
+				throw new Boom('Pass either after or before, not both', { statusCode: 400 })
 			}
 
+			if (since && !after && !before) {
+				throw new Boom('Fetching updates with since needs after or before', { statusCode: 400 })
+			}
+
+			const attrs: BinaryNode['attrs'] = { count: count.toString() }
 			if (after) {
-				messageUpdateAttrs.after = after.toString()
+				attrs.after = after.toString()
+			} else if (before) {
+				attrs.before = before.toString()
 			}
 
-			const result = await query({
+			// WhatsApp Web asks the server for posts (GetNewsletterMessagesRPC) and the channel
+			// for updates (GetNewsletterMessageUpdatesRPC), which only answers with a cursor
+			const isUpdates = typeof since === 'number' && !!(after || before)
+			return query({
 				tag: 'iq',
 				attrs: {
 					id: generateMessageTag(),
 					type: 'get',
 					xmlns: 'newsletter',
-					to: jid
+					to: isUpdates ? jid : S_WHATSAPP_NET
 				},
 				content: [
-					{
-						tag: 'message_updates',
-						attrs: messageUpdateAttrs
-					}
+					isUpdates
+						? { tag: 'message_updates', attrs: { ...attrs, since: since.toString() } }
+						: { tag: 'messages', attrs: { ...attrs, type: 'jid', jid } }
 				]
 			})
-			return result
 		},
 
 		subscribeNewsletterUpdates: async (jid: string): Promise<{ duration: string } | null> => {
@@ -202,22 +276,42 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		newsletterAdminCount: async (jid: string): Promise<number> => {
 			const response = await executeWMexQuery<{ admin_count: number }>(
 				{ newsletter_id: jid },
-				QueryIds.ADMIN_COUNT,
+				QueryIds.NEWSLETTER_ADMIN_INFO,
 				XWAPaths.xwa2_newsletter_admin_count
 			)
 			return response.admin_count
 		},
 
+		newsletterAdminCapabilities: async (): Promise<Record<string, string[]>> => {
+			// null when the account manages no channel (WAWebMexFetchNewslettersAdminCapabilitiesJob)
+			const channels = await executeWMexQuery<
+				({ id?: string | null; capabilities?: (string | null)[] | null } | null)[] | null
+			>({}, QueryIds.NEWSLETTERS_ADMIN_CAPABILITIES, XWAPaths.xwa2_newsletters_admin_capabilities)
+
+			const capabilities: Record<string, string[]> = {}
+			for (const channel of channels ?? []) {
+				if (channel?.id) {
+					capabilities[channel.id] = (channel.capabilities ?? []).filter(name => name !== null)
+				}
+			}
+
+			return capabilities
+		},
+
 		newsletterChangeOwner: async (jid: string, newOwnerJid: string) => {
 			await executeWMexQuery(
 				{ newsletter_id: jid, user_id: newOwnerJid },
-				QueryIds.CHANGE_OWNER,
+				QueryIds.NEWSLETTER_CHANGE_OWNER,
 				XWAPaths.xwa2_newsletter_change_owner
 			)
 		},
 
 		newsletterDemote: async (jid: string, userJid: string) => {
-			await executeWMexQuery({ newsletter_id: jid, user_id: userJid }, QueryIds.DEMOTE, XWAPaths.xwa2_newsletter_demote)
+			await executeWMexQuery(
+				{ newsletter_id: jid, user_id: userJid },
+				QueryIds.NEWSLETTER_DEMOTE,
+				XWAPaths.xwa2_newsletter_admin_demote
+			)
 		},
 
 		newsletterDelete: async (jid: string) => {

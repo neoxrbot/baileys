@@ -5,6 +5,25 @@ import { proto } from '../index.js'
 
 const { Writer } = protobuf
 
+describe('repeated numbers', () => {
+	// WA Web throws on the whole message when one of these arrives packed (WAProtoUtils.typeToEncType)
+	it('writes ImageMessage.scanLengths unpacked, like WA Web', () => {
+		const bytes = proto.Message.ImageMessage.encode({ scanLengths: [1, 300] }).finish()
+		assert.equal(Buffer.from(bytes).toString('hex'), 'b00101b001ac02')
+		assert.deepEqual(proto.Message.ImageMessage.decode(bytes).scanLengths, [1, 300])
+	})
+
+	it('still reads a packed scanLengths', () => {
+		const packed = Buffer.from('b2010301ac02', 'hex')
+		assert.deepEqual(proto.Message.ImageMessage.decode(packed).scanLengths, [1, 300])
+	})
+
+	it('keeps DeviceListMetadata.senderKeyIndexes packed', () => {
+		const bytes = proto.DeviceListMetadata.encode({ senderKeyIndexes: [1, 2] }).finish()
+		assert.equal(Buffer.from(bytes).toString('hex'), '1a020102')
+	})
+})
+
 describe('field numbers', () => {
 	it('encodes pollResultSnapshotMessageV3 as field 115, like WA Web', () => {
 		const bytes = proto.Message.encode({
@@ -99,14 +118,6 @@ describe('round trips', () => {
 		)
 		assert.deepEqual(Array.from(decoded.details), [1, 2, 3, 250])
 		assert.equal(decoded.accountSignature.length, 64)
-	})
-
-	it('LIDMigrationMappingSyncPayload, which Baileys decodes', () => {
-		const out = roundTrip(proto.LIDMigrationMappingSyncPayload, {
-			pnToLidMappings: [{ pn: '15551234567', assignedLid: '123456789012345' }],
-			chatDbMigrationTimestamp: 5
-		})
-		assert.deepEqual(out.pnToLidMappings, [{ pn: '15551234567', assignedLid: '123456789012345' }])
 	})
 
 	it('fromObject skips __proto__ keys', () => {

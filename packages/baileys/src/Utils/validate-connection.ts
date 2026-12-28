@@ -18,7 +18,7 @@ const getUserAgent = (config: SocketConfig): proto.ClientPayload.IUserAgent => {
 
 	const defaultPlatform = config.browser[1].toLowerCase().includes('android') ? Platform.ANDROID : Platform.WEB
 
-	const platform = config.platform ? ((Platform as any)[config.platform] ?? defaultPlatform) : defaultPlatform
+	const platform = config.platform ? (Platform[config.platform] ?? defaultPlatform) : defaultPlatform
 
 	return {
 		appVersion: {
@@ -38,8 +38,9 @@ const getUserAgent = (config: SocketConfig): proto.ClientPayload.IUserAgent => {
 	}
 }
 
+// WhatsApp closes a WEB client that claims DARWIN with a 428 before it sends a QR,
+// so macOS Desktop stays on WEB_BROWSER. The full sync request is in the device props.
 const PLATFORM_MAP = {
-	'Mac OS': proto.ClientPayload.WebInfo.WebSubPlatform.DARWIN,
 	Windows: proto.ClientPayload.WebInfo.WebSubPlatform.WIN_HYBRID
 }
 
@@ -74,6 +75,13 @@ const getClientPayload = (config: SocketConfig) => {
 	return payload
 }
 
+/**
+ * Builds what is sent to log in with a linked phone.
+ *
+ * @param userJid - your own JID
+ * @param config - the socket's config
+ * @returns the login data
+ */
 export const generateLoginNode = (userJid: string, config: SocketConfig): proto.IClientPayload => {
 	const { user, device } = jidDecode(userJid)!
 	const payload: proto.IClientPayload = {
@@ -100,6 +108,13 @@ const getPlatformType = (platform: string): proto.DeviceProps.PlatformType => {
 	)
 }
 
+/**
+ * Builds what is sent to connect before a phone is linked.
+ *
+ * @param creds - your credentials
+ * @param config - the socket's config
+ * @returns the registration data
+ */
 export const generateRegistrationNode = (
 	{ registrationId, signedPreKey, signedIdentityKey }: SignalCreds,
 	config: SocketConfig
@@ -159,6 +174,14 @@ export const generateRegistrationNode = (
 	return proto.ClientPayload.fromObject(registerPayload)
 }
 
+/**
+ * Checks the phone's answer after linking, and signs it.
+ *
+ * @param stanza - the `pair-success` stanza
+ * @param creds - your credentials
+ * @returns the change to save in the credentials, and the stanza to answer with
+ * @throws `Boom` if a signature is wrong or something is missing
+ */
 export const configureSuccessfulPairing = (
 	stanza: BinaryNode,
 	{
@@ -256,6 +279,13 @@ export const configureSuccessfulPairing = (
 	}
 }
 
+/**
+ * Encodes the identity of your linked device, which contacts use to check it.
+ *
+ * @param account - `account` of the credentials
+ * @param includeSignatureKey - include the phone's public key
+ * @returns the bytes
+ */
 export const encodeSignedDeviceIdentity = (account: proto.IADVSignedDeviceIdentity, includeSignatureKey: boolean) => {
 	account = { ...account }
 	// set to null if we are not to include the signature key

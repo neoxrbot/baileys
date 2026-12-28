@@ -22779,6 +22779,18 @@
 					"id": 25,
 					"type": "integer"
 				},
+				"duplicateLookupResult": {
+					"id": 33,
+					"type": {
+						"enum": "DuplicateLookupResultType"
+					}
+				},
+				"duplicateOriginalState": {
+					"id": 36,
+					"type": {
+						"enum": "DuplicateOriginalStateType"
+					}
+				},
 				"e2eCiphertextType": {
 					"id": 1,
 					"type": {
@@ -22849,6 +22861,12 @@
 						"enum": "AddressingMode"
 					}
 				},
+				"messageDecryptPhase": {
+					"id": 34,
+					"type": {
+						"enum": "MessageDecryptPhaseType"
+					}
+				},
 				"messageDropReason": {
 					"id": 4,
 					"type": {
@@ -22859,6 +22877,12 @@
 					"id": 5,
 					"type": {
 						"enum": "MediaType"
+					}
+				},
+				"messageQueuePath": {
+					"id": 35,
+					"type": {
+						"enum": "MessageQueuePathType"
 					}
 				},
 				"offline": {
@@ -27971,6 +27995,14 @@
 						"enum": "AddressingMode"
 					}
 				},
+				"messageDeliveryHistoryClipped": {
+					"id": 78,
+					"type": "boolean"
+				},
+				"messageDeliveryLatencyT": {
+					"id": 79,
+					"type": "timer"
+				},
 				"messageIsInternational": {
 					"id": 4,
 					"type": "boolean"
@@ -28004,6 +28036,10 @@
 				"messageReceiveT2": {
 					"id": 49,
 					"type": "timer"
+				},
+				"messageSessionsSpanned": {
+					"id": 80,
+					"type": "integer"
 				},
 				"messageType": {
 					"id": 1,
@@ -30835,6 +30871,34 @@
 			],
 			"channel": "regular",
 			"props": {
+				"aeaOfflineCheckedMessageCount": {
+					"id": 20,
+					"type": "integer"
+				},
+				"aeaOfflineFirstStateCount": {
+					"id": 21,
+					"type": "integer"
+				},
+				"aeaOfflineGossipEligibilityT": {
+					"id": 22,
+					"type": "timer"
+				},
+				"aeaOfflineGossipIdentityT": {
+					"id": 23,
+					"type": "timer"
+				},
+				"aeaOfflineGossipT": {
+					"id": 24,
+					"type": "timer"
+				},
+				"aeaOfflineGossipWriteT": {
+					"id": 25,
+					"type": "timer"
+				},
+				"aeaOfflineIdentityBaselineT": {
+					"id": 26,
+					"type": "timer"
+				},
 				"attemptId": {
 					"id": 13,
 					"type": "integer"
@@ -36188,6 +36252,10 @@
 					"id": 7,
 					"type": "boolean"
 				},
+				"rejected": {
+					"id": 16,
+					"type": "boolean"
+				},
 				"reportingTokenValidationFailureReason": {
 					"id": 4,
 					"type": {
@@ -36203,6 +36271,10 @@
 					"type": {
 						"enum": "PlatformType"
 					}
+				},
+				"validationPolicy": {
+					"id": 17,
+					"type": "string"
 				}
 			}
 		},
@@ -36278,6 +36350,10 @@
 					"id": 9,
 					"type": "boolean"
 				},
+				"rejected": {
+					"id": 17,
+					"type": "boolean"
+				},
 				"reportingTokenValidationFailureReason": {
 					"id": 10,
 					"type": {
@@ -36290,6 +36366,10 @@
 				},
 				"senderJid": {
 					"id": 11,
+					"type": "string"
+				},
+				"validationPolicy": {
+					"id": 18,
 					"type": "string"
 				}
 			}
@@ -49447,6 +49527,7 @@
 		},
 		"DeepLinkType": {
 			"DEEPLINK_ADD_STATUS_GALLERY": 177,
+			"DEEPLINK_SETTINGS_EDIT_COVER_PHOTO": 278,
 			"DEEPLINK_SETTINGS_EDIT_PROFILE_PHOTO": 176,
 			"DEEPLINK_SMB_BIZ_WEBSITE": 57,
 			"DEEP_LINK_3P_OAUTH_ACCOUNT_LINKING_BLOKS_REDIRECT": 214,
@@ -49519,6 +49600,7 @@
 			"DEEP_LINK_DIRECTORY_DEEPER_CATEGORY_SELECTION": 34,
 			"DEEP_LINK_DISAPPEARING_MODE": 25,
 			"DEEP_LINK_DOWNLOAD_SOURCE_SFW": 129,
+			"DEEP_LINK_DPDP_VPC": 279,
 			"DEEP_LINK_EDIT_AD": 82,
 			"DEEP_LINK_EDIT_PROFILE_PIC": 47,
 			"DEEP_LINK_EVENT": 230,
@@ -49642,6 +49724,7 @@
 			"DEEP_LINK_SETTINGS_HOME_SCREEN_NOTIFICATIONS": 168,
 			"DEEP_LINK_SETTINGS_LINKED_DEVICES": 43,
 			"DEEP_LINK_SETTINGS_MEDIA_UPLOAD_QUALITY": 231,
+			"DEEP_LINK_SETTINGS_NOTIFICATIONS": 280,
 			"DEEP_LINK_SETTINGS_RECOMMENDED_CHANNELS_NOTIFICATIONS": 186,
 			"DEEP_LINK_SETTINGS_RINGTONES": 217,
 			"DEEP_LINK_SETTINGS_SCAM_ALERT": 258,
@@ -50041,6 +50124,26 @@
 			"INVALID_SENDER": 1,
 			"MISSING_DSM": 2
 		},
+		"DuplicateLookupResultType": {
+			"CACHE_HIT": 2,
+			"DB_PRESENT": 3,
+			"NOT_CHECKED": 1,
+			"NO_ROW": 4,
+			"UNKNOWN": 0
+		},
+		"DuplicateOriginalStateType": {
+			"CENSORED_EVICTION": 7,
+			"CENSORED_WARMUP": 8,
+			"EARLIER_COPY_FAILED": 6,
+			"EARLIER_COPY_IN_FLIGHT_STAGED": 3,
+			"EARLIER_COPY_IN_FLIGHT_UNSTAGED": 2,
+			"EARLIER_COPY_PLACEHOLDER_WRITTEN": 5,
+			"EARLIER_COPY_WRITTEN": 4,
+			"NONE_SEEN": 1,
+			"NOT_SAMPLED": 9,
+			"UNKNOWN": 0,
+			"UNSUPPORTED_REALM": 10
+		},
 		"DyiReportTypeCode": {
 			"ACCOUNT": 1,
 			"CHANNEL": 2
@@ -50152,6 +50255,7 @@
 			"INVALID_LIST_REPLY_MESSAGE": 36,
 			"INVALID_LIST_REPLY_ROW_IDENTIFIER": 37,
 			"INVALID_MAC": 29,
+			"INVALID_MEDIA_DIRECT_PATH": 125,
 			"INVALID_MEDIA_ENC_HASH": 46,
 			"INVALID_MEDIA_MIME_TYPE_TEMPLATE_MESSAGE": 45,
 			"INVALID_MESSAGE": 0,
@@ -50181,7 +50285,20 @@
 			"REVOKE_STANZA_PROTOBUF_MISMATCH": 115,
 			"SELF_SEND": 44,
 			"STALE_KEY_EXCHANGE": 31,
+			"STATUS_CCQ_COMPLETION_FAILURE": 121,
+			"STATUS_DECRYPTER_UNAVAILABLE": 124,
 			"STATUS_FROM_HOSTED_DEVICE_UNSUPPORTED": 72,
+			"STATUS_GROUP_REVOKE_AUTHENTICATED_SENDER_MISSING": 126,
+			"STATUS_GROUP_REVOKE_MEMBERSHIP_UNRESOLVED": 128,
+			"STATUS_GROUP_REVOKE_ORIGINAL_OWNER_MISSING": 127,
+			"STATUS_GROUP_REVOKE_SENDER_NOT_ADMIN": 129,
+			"STATUS_PERSONAL_REVOKE_AUTHENTICATED_POSTER_MISSING": 131,
+			"STATUS_PERSONAL_REVOKE_ORIGINAL_POSTER_INVALID": 132,
+			"STATUS_PERSONAL_REVOKE_POSTER_MISMATCH": 133,
+			"STATUS_PERSONAL_REVOKE_SELF_DEVICE_OWNER_MISMATCH": 130,
+			"STATUS_POST_SAVE_BATCH_FAILURE": 120,
+			"STATUS_UNHANDLED_STANZA": 122,
+			"STATUS_WRITER_UNAVAILABLE": 123,
 			"TARGET_MESSAGE_NOT_FOUND": 71,
 			"TOO_MANY_MESSAGES_IN_FUTURE": 56,
 			"UNKNOWN_CIPHERTEXT_TYPE": 8,
@@ -52031,6 +52148,7 @@
 			"CLICK_PIX_TERMS_OF_SERVICE": 67,
 			"CLICK_PIX_WHY_DO_WE_NEED_THIS": 66,
 			"CLICK_REPORT_THIS_TRANSACTION": 18,
+			"CLICK_SHARE_PAYMENT_CONFIRMATION": 133,
 			"CLICK_TO_VIEW_EVENT_SHARING_TOS_ALERT": 33,
 			"CLICK_VIEW_IN_CHAT": 128,
 			"CONFIRM_PAYMENT_METHOD": 10,
@@ -52059,6 +52177,7 @@
 			"PAY_WITH_PIX_ERROR": 61,
 			"PAY_WITH_PIX_IMPRESSION": 64,
 			"PAY_WITH_PIX_STATUS": 54,
+			"PAY_WITH_PIX_STATUS_NOTIFICATION": 131,
 			"PAY_WITH_PIX_VIEW": 56,
 			"PIX_ADD_CPF": 58,
 			"PIX_ADD_CPF_VIEW": 57,
@@ -52105,6 +52224,10 @@
 			"SEND_PAYMENT_RECIPIENT_UNAVAILABLE_ACTION": 116,
 			"SEND_PAYMENT_RECIPIENT_UNAVAILABLE_SHOWN": 115,
 			"SEND_PAYMENT_RETURNED_WITHOUT_AUTH": 117,
+			"SHARE_PAYMENT_CONFIRMATION_STATUS": 134,
+			"SPLIT_PAYMENT_CONFIRMATION_IMPRESSION": 136,
+			"SPLIT_PAYMENT_SENT_DISMISS": 135,
+			"SPLIT_PAYMENT_SENT_VIEW": 132,
 			"START_CHAT_FROM_CTWA": 34,
 			"USER_APP_REDIRECT_ACCEPT": 46,
 			"USER_APP_REDIRECT_DENY": 47,
@@ -54226,6 +54349,13 @@
 			"VIEW_STICKER_PACK": 23,
 			"VIEW_TRANSLATION": 37
 		},
+		"MessageDecryptPhaseType": {
+			"MEMORY_AFTER_OFFLINE_END": 3,
+			"MEMORY_BEFORE_OFFLINE_END": 1,
+			"PERSIST_AFTER_OFFLINE_END": 4,
+			"PERSIST_BEFORE_OFFLINE_END": 2,
+			"UNKNOWN": 0
+		},
 		"MessageDistributionEnumType": {
 			"DIRECT_MESSAGE": 1,
 			"REGULAR_MESSAGE": 0,
@@ -54276,6 +54406,12 @@
 			"UNPIN_MESSAGE": 13,
 			"UNSTAR": 8,
 			"URL_FRICTION_BANNER_VIEW": 15
+		},
+		"MessageQueuePathType": {
+			"LEGACY": 1,
+			"ONE_QUEUE": 2,
+			"PERSISTED_INTAKE": 3,
+			"UNKNOWN": 0
 		},
 		"MessageSecretAllowedType": {
 			"COMMENT": 3,
@@ -56194,6 +56330,8 @@
 			"TEST": 9,
 			"UNKNOWN": 10,
 			"WAIL": 70,
+			"WAIL_ALEXA": 75,
+			"WAIL_WAI": 76,
 			"WAIL_WINDOWS": 74,
 			"WAMETA_REPL": 49,
 			"WASG": 68,
@@ -56387,6 +56525,7 @@
 			"AEA_SEND_TIME_RECONCILATION": 15,
 			"BACK_OFF": 9,
 			"CALL_PEER_E2E_FAIL": 7,
+			"DEVICE_ADD_NOTIFICATION": 19,
 			"GET_VNAME_CERTIFICATE": 2,
 			"IDENTITY_CHANGE_NOTIFICATION": 8,
 			"MULTI_DEVICE_CALL": 6,
@@ -57472,6 +57611,7 @@
 		},
 		"SessionScopeType": {
 			"DEFAULT": 0,
+			"HIGHLIGHT": 2,
 			"STATUS": 1
 		},
 		"Setting": {
@@ -59590,7 +59730,12 @@
 			"BUSINESS_BROADCAST_AUDIENCE_SELECTION": 203,
 			"BUSINESS_BROADCAST_CAMPAIGN_INSIGHTS": 204,
 			"BUSINESS_BROADCAST_EDIT_CONTACT": 202,
+			"BUSINESS_BROADCAST_HOME": 300,
 			"BUSINESS_BROADCAST_IMPORTED_CONTACT_WIZARD": 201,
+			"BUSINESS_BROADCAST_PREVIEW": 302,
+			"BUSINESS_BROADCAST_REVIEW": 303,
+			"BUSINESS_BROADCAST_SCHEDULE": 304,
+			"BUSINESS_BROADCAST_THREAD": 301,
 			"BUSINESS_PROFILE_EDIT": 64,
 			"BUSINESS_PROFILE_EDIT_ADDRESS": 70,
 			"BUSINESS_PROFILE_EDIT_CATEGORIES": 66,
@@ -59663,6 +59808,7 @@
 			"COMMUNITY_TAB": 3,
 			"COMPANION_LOADING": 254,
 			"COMPANION_REGISTRATION": 255,
+			"CONNECTIONS_HATCH": 299,
 			"CONNECTORS_HATCH": 275,
 			"CONNECTOR_DETAIL_HATCH": 276,
 			"CONTACT_CREATION": 167,
@@ -59739,6 +59885,7 @@
 			"MUSE_ARTIFACT_SHARE": 294,
 			"MUSE_ARTIFACT_VIEWER": 293,
 			"MUSE_BROWSER": 295,
+			"MUSE_CHANNEL_CONSENT": 305,
 			"MUSE_CHAT": 289,
 			"MUSE_CHAT_INFO": 291,
 			"MUSE_LIBRARY": 292,

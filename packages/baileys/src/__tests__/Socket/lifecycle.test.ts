@@ -86,6 +86,28 @@ const setup = async (config: Partial<Parameters<typeof makeWASocket>[0]> = {}, l
 	}
 }
 
+describe('edge routing', () => {
+	const endpoint = 'wss://web.whatsapp.com/ws/chat'
+	it.each([
+		[endpoint, ['-_8H']],
+		[`${endpoint}?ED=explicit`, ['explicit']],
+		['wss://example.org/ws/chat', []],
+		['ws://web.whatsapp.com/ws/chat', []]
+	] as const)('handles the stored route for %s without mutating the input', async (href, expected) => {
+		const { state, clear } = await makeSession()
+		state.creds.routingInfo = Buffer.from([251, 255, 7])
+		const url = new URL(href)
+		const sock = makeWASocket({ auth: state, autoConnect: false, waWebSocketUrl: url })
+		try {
+			expect(sock.ws.url.searchParams.getAll('ED')).toEqual(expected)
+			expect(url.href).toBe(href)
+		} finally {
+			await sock.destroy()
+			await clear()
+		}
+	})
+})
+
 describe('default lifecycle (autoConnect omitted)', () => {
 	it('connects on creation and destroys the socket when the connection ends, as before', async () => {
 		const { sock, ws, updates, connections, teardown } = await setup()
@@ -248,6 +270,49 @@ describe('autoConnect: false', () => {
 		}
 	})
 
+	it('says why the login was refused before it says that the connection closed', async () => {
+		const { sock, ws, updates, teardown } = await setup({ autoConnect: false })
+		try {
+			const opened = sock.connect()
+			const attrs = { reason: '402', code: '101', expire: '3600', location: 'xyz' }
+			ws.emit('CB:failure', { tag: 'failure', attrs })
+			await tick(50)
+
+			const refused = updates.findIndex(({ loginFailure }) => !!loginFailure)
+			const closed = updates.findIndex(({ connection }) => connection === 'close')
+			expect(updates[refused]).toEqual({
+				loginFailure: { kind: 'temporarily-banned', reason: 402, code: '101', expiresAt: expect.any(Date) }
+			})
+			expect(closed).toBeGreaterThan(refused)
+			// the error of the closed connection is as before
+			expect(updates[closed]!.lastDisconnect!.error).toMatchObject({ output: { statusCode: 402 }, data: attrs })
+			opened.catch(() => {})
+		} finally {
+			await teardown()
+		}
+	})
+
+	it('closes after a refused login, also when a listener throws', async () => {
+		const { sock, ws, updates, teardown } = await setup({ autoConnect: false })
+		try {
+			sock.ev.on('connection.update', ({ loginFailure }) => {
+				if (loginFailure) throw new Error('listener failed')
+			})
+			sock.connect().catch(() => {})
+			try {
+				ws.emit('CB:failure', { tag: 'failure', attrs: { reason: '401' } })
+			} catch {
+				// the error of the listener
+			}
+
+			await tick(50)
+			expect(sock.status).toBe('closed')
+			expect(updates.filter(({ connection }) => connection === 'close')).toHaveLength(1)
+		} finally {
+			await teardown()
+		}
+	})
+
 	it('stays closed after a fatal disconnect and rejects connect()', async () => {
 		const { sock, ws, teardown } = await setup({ autoConnect: false })
 		try {
@@ -348,6 +413,53 @@ describe('autoConnect: false', () => {
 			expect(ws.connects).toBe(26)
 			expect(listeners()).toBe(baseListeners)
 			expect(timers()).toBeLessThanOrEqual(baseTimers + 2)
+		} finally {
+			await teardown()
+		}
+	})
+})
+
+describe('events buffered when the connection ends', () => {
+	const buffered = async (config: Parameters<typeof setup>[0], listener?: () => void) => {
+		const context = await setup(config)
+		const received: string[] = []
+		context.sock.ev.on('messages.upsert', ({ messages }) => {
+			received.push(...messages.map(({ key }) => key.id!))
+			listener?.()
+		})
+		context.sock.ev.on('connection.update', ({ connection }) => {
+			if (connection === 'close') received.push('close')
+		})
+		// the initial buffer starts on the next tick
+		await tick()
+		expect(context.sock.ev.isBuffering()).toBe(true)
+		context.sock.ev.emit('messages.upsert', {
+			messages: [{ key: { remoteJid: '123@s.whatsapp.net', id: 'BUFFERED', fromMe: false } }],
+			type: 'notify'
+		})
+		expect(received).toEqual([])
+		return { ...context, received }
+	}
+
+	it('are delivered before the close is reported', async () => {
+		const { ws, received, teardown } = await buffered({})
+		try {
+			ws.drop()
+			await tick()
+			expect(received).toEqual(['BUFFERED', 'close'])
+		} finally {
+			await teardown()
+		}
+	})
+
+	it('do not hide the close when a listener throws', async () => {
+		const { ws, received, teardown } = await buffered({}, () => {
+			throw new Error('listener failed')
+		})
+		try {
+			ws.drop()
+			await tick()
+			expect(received).toEqual(['BUFFERED', 'close'])
 		} finally {
 			await teardown()
 		}

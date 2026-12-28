@@ -1,5 +1,82 @@
+import { Boom } from '@hapi/boom'
 import { jest } from '@jest/globals'
-import { BufferJSON, fetchLatestWaWebVersion, runDetached } from '../../Utils/generics'
+import { DEFAULT_CONNECTION_CONFIG } from '../../Defaults'
+import { DisconnectReason } from '../../Types'
+import {
+	BufferJSON,
+	delay,
+	delayCancellable,
+	fetchLatestBaileysVersion,
+	fetchLatestWaWebVersion,
+	generateRegistrationId,
+	promiseTimeout,
+	runDetached
+} from '../../Utils/generics'
+
+const baileysVersion = DEFAULT_CONNECTION_CONFIG.version
+
+describe('fetchLatestBaileysVersion', () => {
+	afterEach(() => {
+		jest.restoreAllMocks()
+	})
+
+	it('honours the caller signal and falls back to the bundled version on abort', async () => {
+		const controller = new AbortController()
+		const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+			(_url, init) =>
+				new Promise((_resolve, reject) => {
+					const signal = init?.signal
+					if (!signal) {
+						return
+					}
+
+					if (signal.aborted) {
+						reject(signal.reason)
+						return
+					}
+
+					signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+				})
+		)
+
+		const pending = fetchLatestBaileysVersion({ signal: controller.signal })
+		expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
+
+		const reason = new Error('caller cancelled')
+		controller.abort(reason)
+
+		await expect(pending).resolves.toEqual({
+			version: baileysVersion,
+			isLatest: false,
+			error: reason
+		})
+	})
+
+	it('attaches a default timeout signal and falls back to the bundled version when a response stalls', async () => {
+		const timeoutController = new AbortController()
+		const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutController.signal)
+		const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+			(_url, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+				})
+		)
+
+		const pending = fetchLatestBaileysVersion()
+		expect(timeoutSpy).toHaveBeenCalledTimes(1)
+		expect(timeoutSpy.mock.calls[0]?.[0]).toBeGreaterThan(0)
+		expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(timeoutController.signal)
+
+		const timeoutError = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+		timeoutController.abort(timeoutError)
+
+		await expect(pending).resolves.toEqual({
+			version: baileysVersion,
+			isLatest: false,
+			error: timeoutError
+		})
+	})
+})
 
 describe('fetchLatestWaWebVersion', () => {
 	const customHeaders: Record<string, HeadersInit> = {
@@ -23,6 +100,53 @@ describe('fetchLatestWaWebVersion', () => {
 		const requestHeaders = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers)
 		expect(requestHeaders.get('user-agent')).toBe('custom-agent')
 		expect(requestHeaders.get('sec-fetch-site')).toBe('none')
+	})
+
+	it('honours the caller signal and falls back to the bundled version on abort', async () => {
+		const controller = new AbortController()
+		const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+			(_url, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+				})
+		)
+
+		const pending = fetchLatestWaWebVersion({ signal: controller.signal })
+		expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
+
+		const reason = new Error('caller cancelled')
+		controller.abort(reason)
+
+		await expect(pending).resolves.toEqual({
+			version: baileysVersion,
+			isLatest: false,
+			error: reason
+		})
+	})
+
+	it('attaches a default timeout signal and falls back to the bundled version when a response stalls', async () => {
+		const timeoutController = new AbortController()
+		const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutController.signal)
+		const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+			(_url, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+				})
+		)
+
+		const pending = fetchLatestWaWebVersion()
+		expect(timeoutSpy).toHaveBeenCalledTimes(1)
+		expect(timeoutSpy.mock.calls[0]?.[0]).toBeGreaterThan(0)
+		expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(timeoutController.signal)
+
+		const timeoutError = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+		timeoutController.abort(timeoutError)
+
+		await expect(pending).resolves.toEqual({
+			version: baileysVersion,
+			isLatest: false,
+			error: timeoutError
+		})
 	})
 })
 
@@ -93,6 +217,31 @@ describe('BufferJSON', () => {
 		const revived = JSON.parse('{}', BufferJSON.reviver)
 		expect(revived).toEqual({})
 	})
+
+	it('should not convert objects with digit-prefixed keys such as JIDs into buffers', () => {
+		const jidMap = {
+			'573001234567@s.whatsapp.net': 1,
+			'120363012345678901@g.us': 42
+		}
+		const revived = JSON.parse(JSON.stringify(jidMap), BufferJSON.reviver)
+
+		expect(Buffer.isBuffer(revived)).toBe(false)
+		expect(revived).toEqual(jidMap)
+	})
+
+	it('should not convert objects with non-contiguous keys or out-of-range numeric values into buffers', () => {
+		const nonContiguous = { '1': 10, '2': 20 }
+		const sparse = { '0': 1, '2': 3 }
+		const outOfRange = { '0': 256, '1': 1 }
+		const negative = { '0': -1 }
+		const fractional = { '0': 1.5 }
+
+		for (const obj of [nonContiguous, sparse, outOfRange, negative, fractional]) {
+			const revived = JSON.parse(JSON.stringify(obj), BufferJSON.reviver)
+			expect(Buffer.isBuffer(revived)).toBe(false)
+			expect(revived).toEqual(obj)
+		}
+	})
 })
 
 describe('runDetached', () => {
@@ -153,5 +302,168 @@ describe('runDetached', () => {
 		// The REAL Error must win — not the caller's misleading string.
 		expect(payload.err).toBeInstanceOf(Error)
 		expect((payload.err as Error).message).toBe('actual-detached-failure')
+	})
+})
+
+describe('generateRegistrationId', () => {
+	const SAMPLES = 2000
+
+	it('returns integers within 1..16380, like WA Web', () => {
+		for (let i = 0; i < SAMPLES; i++) {
+			const id = generateRegistrationId()
+			expect(Number.isInteger(id)).toBe(true)
+			expect(id).toBeGreaterThanOrEqual(1)
+			expect(id).toBeLessThanOrEqual(16380)
+		}
+	})
+
+	it('uses the full 14-bit range rather than a single byte', () => {
+		const ids = Array.from({ length: SAMPLES }, () => generateRegistrationId())
+		// A single byte could never exceed 255; the odds of 2000 14-bit samples all being <= 255 are ~(1/64)^2000
+		expect(Math.max(...ids)).toBeGreaterThan(255)
+		// Roughly 98% of uniform 14-bit values exceed 255
+		expect(ids.filter(id => id > 255).length).toBeGreaterThan(SAMPLES * 0.9)
+		// Upper bits (8..13) should be exercised
+		expect(ids.some(id => (id & 0x2000) !== 0)).toBe(true)
+	})
+})
+
+describe('delayCancellable and promiseTimeout', () => {
+	const countStackFormats = async (fn: () => Promise<void>) => {
+		const prev = Error.prepareStackTrace
+		let formats = 0
+		Error.prepareStackTrace = (err, sites) => {
+			formats++
+			return prev ? prev(err, sites) : `${err.name}: ${err.message}\n${sites.map(s => `    at ${s}`).join('\n')}`
+		}
+
+		try {
+			await fn()
+			return formats
+		} finally {
+			Error.prepareStackTrace = prev
+		}
+	}
+
+	it('does not format a stack trace when promiseTimeout settles normally', async () => {
+		const formats = await countStackFormats(async () => {
+			const res = await promiseTimeout<number>(1000, resolve => resolve(42))
+			expect(res).toBe(42)
+		})
+		expect(formats).toBe(0)
+	})
+
+	it('does not format a stack trace when promiseTimeout settles asynchronously', async () => {
+		const formats = await countStackFormats(async () => {
+			const res = await promiseTimeout<number>(1000, resolve => setImmediate(() => resolve(7)))
+			expect(res).toBe(7)
+		})
+		expect(formats).toBe(0)
+	})
+
+	it('does not format a stack trace when promiseTimeout rejects with a caller error', async () => {
+		const sentinel = { code: 'caller-err' }
+		const formats = await countStackFormats(async () => {
+			await expect(promiseTimeout(1000, (_resolve, reject) => reject(sentinel))).rejects.toBe(sentinel)
+		})
+		expect(formats).toBe(0)
+	})
+
+	it('rejects with a Boom preserving message, statusCode, and caller stack on timeout', async () => {
+		async function invokeTimedOutHelper() {
+			return promiseTimeout(10, () => {})
+		}
+
+		let caught: unknown
+		try {
+			await invokeTimedOutHelper()
+		} catch (err) {
+			caught = err
+		}
+
+		expect(caught).toBeInstanceOf(Boom)
+		const boom = caught as Boom<{ stack?: string }>
+		expect(boom.message).toBe('Timed Out')
+		expect(boom.output.statusCode).toBe(DisconnectReason.timedOut)
+		// a plain property, which `console.log` shows and the app may change
+		expect(Object.getOwnPropertyDescriptor(boom.data, 'stack')).toMatchObject({
+			value: expect.any(String),
+			writable: true
+		})
+		expect(boom.data?.stack).toContain('generics.test')
+		expect(typeof boom.stack).toBe('string')
+	})
+
+	it('rejects synchronously thrown executor errors without waiting for the timer', async () => {
+		const boomErr = new Error('sync boom')
+		await expect(
+			promiseTimeout(60_000, () => {
+				throw boomErr
+			})
+		).rejects.toBe(boomErr)
+	})
+
+	it('resolves when ms is undefined or 0', async () => {
+		await expect(promiseTimeout<string>(undefined, resolve => resolve('ok'))).resolves.toBe('ok')
+		await expect(promiseTimeout<string>(0, resolve => resolve('zero'))).resolves.toBe('zero')
+	})
+
+	it('does not format a stack trace when delayCancellable resolves normally', async () => {
+		const formats = await countStackFormats(async () => {
+			const { delay: d, cancel } = delayCancellable(5)
+			await d
+			// Calling cancel after settlement should be a no-op
+			cancel()
+		})
+		expect(formats).toBe(0)
+	})
+
+	it('counts the time the executor takes', async () => {
+		jest.useFakeTimers()
+		try {
+			const result = promiseTimeout<void>(20, resolve => {
+				jest.advanceTimersByTime(40)
+				setTimeout(resolve, 5)
+			})
+			await expect(result).rejects.toMatchObject({ output: { statusCode: DisconnectReason.timedOut } })
+		} finally {
+			jest.useRealTimers()
+		}
+	})
+
+	it('rejects with a Boom preserving message, statusCode, and caller stack on cancel', async () => {
+		function createCancelHelper() {
+			return delayCancellable(1000)
+		}
+
+		const { delay: d, cancel } = createCancelHelper()
+		cancel()
+
+		let caught: unknown
+		try {
+			await d
+		} catch (err) {
+			caught = err
+		}
+
+		expect(caught).toBeInstanceOf(Boom)
+		const boom = caught as Boom<{ stack?: string }>
+		expect(boom.message).toBe('Cancelled')
+		expect(boom.output.statusCode).toBe(500)
+		// a plain property, which `console.log` shows and the app may change
+		expect(Object.getOwnPropertyDescriptor(boom.data, 'stack')).toMatchObject({
+			value: expect.any(String),
+			writable: true
+		})
+		// the file, as Bun leaves out the names of some functions
+		expect(boom.data?.stack).toContain('generics.test')
+		expect(typeof boom.stack).toBe('string')
+	})
+
+	it('resolves delay without formatting a stack trace', async () => {
+		const formats = await countStackFormats(async () => {
+			await delay(5)
+		})
+		expect(formats).toBe(0)
 	})
 })

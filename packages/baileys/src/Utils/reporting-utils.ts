@@ -85,7 +85,8 @@ const compileReportingFields = (fields: readonly ReportingField[]): Map<number, 
 }
 
 const compiledReportingFields = compileReportingFields(reportingFields)
-const EMPTY_MAP: Map<number, CompiledReportingField> = new Map()
+/** matches protobuf's standard recursion limit */
+const MAX_RECURSION_DEPTH = 100
 
 const ENC_SECRET_REPORT_TOKEN = 'Report Token'
 
@@ -96,11 +97,23 @@ const WIRE = {
 	FIXED32: 5
 } as const
 
-export const shouldIncludeReportingToken = (message: proto.IMessage): boolean =>
+/** Protocol messages WhatsApp Web sends without a reporting token (WAWebMessagePluginGenerateReportingTokenContent) */
+const UNREPORTABLE_PROTOCOL_TYPES = new Set<number>([
+	proto.Message.ProtocolMessage.Type.REVOKE,
+	proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
+	proto.Message.ProtocolMessage.Type.MESSAGE_UNSCHEDULE
+])
+
+/** Whether a message gets a `messageSecret` of its own when it is built */
+export const needsMessageSecret = (message: proto.IMessage): boolean =>
 	!message.reactionMessage &&
 	!message.encReactionMessage &&
 	!message.encEventResponseMessage &&
 	!message.pollUpdateMessage
+
+export const shouldIncludeReportingToken = (message: proto.IMessage): boolean =>
+	needsMessageSecret(message) &&
+	!(message.protocolMessage && UNREPORTABLE_PROTOCOL_TYPES.has(Number(message.protocolMessage.type ?? 0)))
 
 const generateMsgSecretKey = (
 	modificationType: string,
@@ -121,7 +134,15 @@ const generateMsgSecretKey = (
 
 type FieldBytes = { num: number; bytes: Buffer }
 
-const extractReportingTokenContent = (data: Buffer, cfg: Map<number, CompiledReportingField>): Buffer | null => {
+const extractReportingTokenContent = (
+	data: Buffer,
+	cfg: Map<number, CompiledReportingField>,
+	depth = 0
+): Buffer | null => {
+	if (depth > MAX_RECURSION_DEPTH) {
+		return null
+	}
+
 	const out: FieldBytes[] = []
 	let i = 0
 
@@ -131,8 +152,16 @@ const extractReportingTokenContent = (data: Buffer, cfg: Map<number, CompiledRep
 			return null
 		}
 
-		const fieldNum = tag.value >> 3
+		// tags are uint32 and field numbers start at 1
+		if (tag.value > 0xffffffff) {
+			return null
+		}
+
+		const fieldNum = tag.value >>> 3
 		const wireType = tag.value & 0x7
+		if (fieldNum < 1) {
+			return null
+		}
 
 		const fieldStart = i
 		i += tag.bytes
@@ -224,18 +253,20 @@ const extractReportingTokenContent = (data: Buffer, cfg: Map<number, CompiledRep
 			}
 
 			const valStart = i + len.bytes
-			const valEnd = valStart + len.value
-			if (valEnd > data.length) {
+			if (len.value > data.length - valStart) {
 				return null
 			}
+
+			const valEnd = valStart + len.value
 
 			if (!fieldCfg) {
 				i = valEnd
 				continue
 			}
 
-			if (fieldCfg.m || fieldCfg.children) {
-				const sub = extractReportingTokenContent(data.subarray(valStart, valEnd), fieldCfg.children ?? EMPTY_MAP)
+			const nextCfg = fieldCfg.m ? compiledReportingFields : fieldCfg.children
+			if (nextCfg) {
+				const sub = extractReportingTokenContent(data.subarray(valStart, valEnd), nextCfg, depth + 1)
 				if (sub === null) {
 					return null
 				}
@@ -271,28 +302,27 @@ const extractReportingTokenContent = (data: Buffer, cfg: Map<number, CompiledRep
 
 type Varint = { value: number; bytes: number; ok: boolean }
 
+/** decodes an unsigned varint of up to 10 bytes; values above 2^53 lose precision but stay non-negative */
 const decodeVarint = (buffer: Buffer, offset: number): Varint => {
+	const fail: Varint = { value: 0, bytes: 0, ok: false }
 	let value = 0
-	let bytes = 0
-	let shift = 0
+	let multiplier = 1
 
-	while (offset + bytes < buffer.length) {
-		const current = buffer[offset + bytes]!
-		value |= (current & 0x7f) << shift
-		bytes++
+	for (let bytes = 1; bytes <= 10 && offset + bytes <= buffer.length; bytes++) {
+		const current = buffer[offset + bytes - 1]!
+		if (bytes === 10 && current > 0x01) {
+			return fail
+		}
 
+		value += (current & 0x7f) * multiplier
 		if ((current & 0x80) === 0) {
 			return { value, bytes, ok: true }
 		}
 
-		shift += 7
-
-		if (shift > 35) {
-			return { value: 0, bytes: 0, ok: false }
-		}
+		multiplier *= 128
 	}
 
-	return { value: 0, bytes: 0, ok: false }
+	return fail
 }
 
 const encodeVarint = (value: number): Buffer => {
@@ -308,9 +338,12 @@ const encodeVarint = (value: number): Buffer => {
 	return Buffer.from(parts)
 }
 
+const asBuffer = (bytes: Uint8Array): Buffer =>
+	Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
 /** reporting token content of an encoded `Message`, or null when it has none (version 2 fields) */
 export const getReportingTokenContent = (messageBytes: Uint8Array) => {
-	const content = extractReportingTokenContent(Buffer.from(messageBytes), compiledReportingFields)
+	const content = extractReportingTokenContent(asBuffer(messageBytes), compiledReportingFields)
 	return content?.length ? content : null
 }
 
@@ -323,7 +356,7 @@ export const getReportingTokenKey = (
 ) => generateMsgSecretKey(ENC_SECRET_REPORT_TOKEN, stanzaId, senderJid, remoteJid, messageSecret)
 
 export const getMessageReportingToken = async (
-	msgProtobuf: Buffer,
+	msgProtobuf: Uint8Array,
 	message: WAMessageContent,
 	key: WAMessageKey
 ): Promise<BinaryNode | null> => {
@@ -337,7 +370,7 @@ export const getMessageReportingToken = async (
 
 	const reportingSecret = generateMsgSecretKey(ENC_SECRET_REPORT_TOKEN, key.id, from, to, msgSecret)
 
-	const content = extractReportingTokenContent(msgProtobuf, compiledReportingFields)
+	const content = extractReportingTokenContent(asBuffer(msgProtobuf), compiledReportingFields)
 	if (!content || content.length === 0) {
 		return null
 	}
